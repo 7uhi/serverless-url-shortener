@@ -8,6 +8,8 @@ Netlify serves `backend/static` and forwards `/api/*` and `/r/*` to the existing
 
 Repository: `https://github.com/7uhi/serverless-url-shortener`, production branch: `main`.
 
+Connected and verified October 20, 2026. The first Git-based production deploy published commit `6c05727` as Netlify deploy `6ad800fb222abb670b111c4f`.
+
 Link the existing `7uhi` project under **Project configuration → Developer settings → Continuous deployment → Repository**. Select GitHub and grant the Netlify GitHub App access only to this repository. Configure:
 
 - Production branch: `main`
