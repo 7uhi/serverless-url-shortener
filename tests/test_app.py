@@ -40,6 +40,10 @@ def test_create_redirect_and_stats(app):
     'https://example.com\\@127.0.0.1', 'https://example.com/a b',
     'https://short.example.com/r/abcdefgh', 'https://example.com/' + 'a' * 2048,
     'https://[broken', 'https://a.internal', 'https://a.invalid',
+    'https://example.com..', 'https://example.com/\ud800', 'https://example.com/a\u00a0b',
+    'https://224.0.0.1/', 'https://[ff02::1]/', 'https://[2001:4860::1%25scope]/',
+    'https://[2001:4860::1]extra/', 'https://K.example.com/',
+    'https://' + ('a' * 63 + '.') * 4 + 'com/',
 ])
 def test_unsafe_urls_rejected(app, url):
     assert app.handle(event('POST', '/api/links', {'url': url}))['statusCode'] == 400
@@ -50,6 +54,17 @@ def test_valid_urls(url):
     assert validate_url(url).startswith(('http://', 'https://'))
 
 
+@pytest.mark.parametrize('url,expected', [
+    ('https://example.com/café?q=日#α', 'https://example.com/caf%C3%A9?q=%E6%97%A5#%CE%B1'),
+    ('https://example.com/path?#', 'https://example.com/path?#'),
+    ('https://example.com/#?', 'https://example.com/#?'),
+    ('https://[2001:4860:4860::8888]/', 'https://[2001:4860:4860::8888]/'),
+])
+def test_redirect_location(app, url, expected):
+    item = create(app, url)
+    assert app.handle(event('GET', '/r/' + item['code']))['headers']['Location'] == expected
+
+
 def test_allowlist():
     assert validate_url('https://example.com/a', allowed_hosts=('example.com',))
     with pytest.raises(InputError):
@@ -58,6 +73,11 @@ def test_allowlist():
 
 @pytest.mark.parametrize('body', ['{broken', 'null', '[]', '{"extra": 1}', '{"url":"https://example.com","extra":1}'])
 def test_bad_json(app, body):
+    assert app.handle(event('POST', '/api/links', body=body))['statusCode'] == 400
+
+
+def test_excessive_json_nesting(app):
+    body = '[' * 2000 + ']' * 2000
     assert app.handle(event('POST', '/api/links', body=body))['statusCode'] == 400
 
 

@@ -1,6 +1,7 @@
 """Storage adapters: SQLite for local work, DynamoDB only inside Lambda."""
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 
@@ -11,8 +12,11 @@ class SQLiteStore:
         with self.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS items (pk TEXT PRIMARY KEY, data TEXT NOT NULL)')
 
+    @contextmanager
     def connect(self):
-        return sqlite3.connect(self.path, timeout=10)
+        # SQLite's transaction context commits or rolls back but leaves the file open.
+        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+            yield db
 
     def create(self, item):
         try:

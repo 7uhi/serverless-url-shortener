@@ -9,7 +9,7 @@ import re
 import secrets
 import time
 from pathlib import Path
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(logging.INFO)
@@ -29,19 +29,28 @@ class InputError(ValueError):
 
 
 def validate_url(value, own_host='', allowed_hosts=()):
-    if not isinstance(value, str) or not value or len(value.encode('utf-8')) > 2048:
+    if not isinstance(value, str) or not value:
         raise InputError('Enter a URL of at most 2,048 bytes.')
-    decoded = unquote(value)
-    if any(ord(c) <= 32 or ord(c) == 127 for c in value) or any(ord(c) < 32 or ord(c) == 127 for c in decoded) or '\\' in value:
+    try:
+        size = len(value.encode('utf-8'))
+    except UnicodeEncodeError as exc:
+        raise InputError('Enter a valid UTF-8 URL.') from exc
+    if size > 2048:
+        raise InputError('Enter a URL of at most 2,048 bytes.')
+    if any(c.isspace() for c in value) or '\\' in value or re.search(r'[\x00-\x1f\x7f-\x9f]', unquote(value)):
         raise InputError('URLs cannot contain whitespace, control characters, or backslashes.')
     try:
         parsed = urlsplit(value)
-        host = (parsed.hostname or '').lower().rstrip('.')
+        host = (parsed.hostname or '').lower().removesuffix('.')
         port = parsed.port
     except ValueError as exc:
         raise InputError('Enter a valid URL.') from exc
     if parsed.scheme.lower() not in {'https', 'http'} or not host or parsed.username is not None or parsed.password is not None:
         raise InputError('Use an http:// or https:// URL without embedded credentials.')
+    if not parsed.netloc.isascii() or '%' in parsed.netloc or len(host) > 253:
+        raise InputError('Use a valid ASCII hostname or public IP address.')
+    if '[' in parsed.netloc and not re.fullmatch(r'\[[0-9a-fA-F:.]+\](?::[0-9]*)?', parsed.netloc):
+        raise InputError('Enter a valid IPv6 address.')
     if port not in (None, 80, 443):
         raise InputError('Only standard web ports (80 and 443) are supported.')
     try:
@@ -54,15 +63,21 @@ def validate_url(value, own_host='', allowed_hosts=()):
         if host.endswith(('.localhost', '.local', '.internal', '.home', '.lan', '.test', '.invalid')):
             raise InputError('Local or private destinations are not allowed.')
     else:
-        if not address.is_global:
+        if not address.is_global or address.is_multicast:
             raise InputError('Local or private destinations are not allowed.')
     if host == own_host:
         raise InputError('A short link cannot point back to this application.')
     if allowed_hosts and host not in allowed_hosts:
         raise InputError('This destination is not on the configured allowed-host list.')
     # Percent-encode non-ASCII path/query/fragment characters for a valid Location header.
-    from urllib.parse import quote
-    return urlunsplit((parsed.scheme.lower(), parsed.netloc, quote(parsed.path, safe="/%:@!$&'()*+,;=-._~"), quote(parsed.query, safe="%/:?@!$&'()*+,;=-._~"), quote(parsed.fragment, safe="%/:?@!$&'()*+,;=-._~")))
+    # Preserve explicit empty query and fragment delimiters, which urlunsplit drops.
+    path = quote(parsed.path, safe="/%:@!$&'()*+,;=-._~")
+    target = f'{parsed.scheme}://{parsed.netloc}{path}'
+    if '?' in value.partition('#')[0]:
+        target += '?' + quote(parsed.query, safe="%/:?@!$&'()*+,;=-._~")
+    if '#' in value:
+        target += '#' + quote(parsed.fragment, safe="%/:?@!$&'()*+,;=-._~")
+    return target
 
 
 def response(status, data=None, headers=None):
@@ -114,8 +129,8 @@ class Application:
                 raw = base64.b64decode(body, validate=True) if event.get('isBase64Encoded') else body.encode()
                 if len(raw) > MAX_BODY:
                     return response(413, {'error': 'Request body is too large.'})
-                data = json.loads(raw)
-            except (ValueError, UnicodeError, binascii.Error) as exc:
+                data = json.loads(raw.decode('utf-8'))
+            except (ValueError, RecursionError, binascii.Error) as exc:
                 raise InputError('Send a valid JSON object with a url field.') from exc
             if not isinstance(data, dict) or set(data) != {'url'}:
                 raise InputError('Send a JSON object containing only the url field.')
